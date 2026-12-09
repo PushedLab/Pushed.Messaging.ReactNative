@@ -16,6 +16,12 @@ import com.facebook.react.bridge.UiThreadUtil
 import android.os.Handler
 import android.os.Looper
 
+/**
+ * Reported to the server so a React Native install is not counted as a native one.
+ * Keep in sync with the version in package.json.
+ */
+private const val PUSHED_SDK_VERSION = "React-Native 1.2.1"
+
 class PushedReactNativeModule(reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
   private val mReactContext = reactContext
@@ -90,7 +96,7 @@ class PushedReactNativeModule(reactContext: ReactApplicationContext) :
           currentActivity,
           PushedBackgroundService::class.java,
           applicationId = applicationId,
-          currentSdk = "React-Native 1.1.8"
+          currentSdk = PUSHED_SDK_VERSION
         )
 
         // Токен может быть ещё не готов на момент первого запуска (получается

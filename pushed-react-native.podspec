@@ -22,7 +22,10 @@ Pod::Spec.new do |s|
   
   # Core subspec - full React Native integration
   s.subspec 'Core' do |core|
-    core.dependency 'DeviceKit', '~> 5.0'
+    # The messaging core now comes from the shared native SDK instead of a copy
+    # maintained here. PushedExtensionHelper/PushedCoreClient stay behind: a
+    # Notification Service Extension cannot link a UIKit-dependent library.
+    core.dependency 'PushedMessagingiOSLibrary', '~> 1.2.4'
     core.source_files = "ios/**/*.{h,m,mm,swift}"
     core.exclude_files = "ios/PushedExtensionHelper.swift"
     

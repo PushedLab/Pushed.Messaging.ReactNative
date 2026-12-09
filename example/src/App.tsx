@@ -14,6 +14,9 @@ import {
 } from 'react-native';
 import {
   startService,
+  resetToken,
+  enableVoip,
+  endCall,
   PushedEventTypes,
   setUseNativeNotifications,
 } from '@PushedLab/pushed-react-native';
@@ -23,6 +26,8 @@ export default function App() {
   const [token, setToken] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [serviceActive, setServiceActive] = useState(false);
+  const [voipToken, setVoipToken] = useState('');
+  const [callState, setCallState] = useState('');
 
   useEffect(() => {
     initNotifications();
@@ -97,8 +102,66 @@ export default function App() {
       (payload: any) => {
         console.log('PUSH_RECEIVED payload:', payload);
         if (Platform.OS === 'android') return; // баннер уже показал нативный SDK
+        // В фоне при включённом APNs баннер рисует сам iOS — свой показывать нельзя.
+        if (payload?.shouldDisplay === false) {
+          console.log('PUSH_RECEIVED: skipping display, APNs draws it');
+          return;
+        }
         const { title, body } = extractTitleBody(payload);
-        displayNotification(title, body);
+        // Passed to Notifee as the notification id so the SDK can remove this copy
+        // when the same message also arrives over APNs.
+        let messageId: string | undefined;
+        try {
+          messageId = JSON.parse(payload.message)?.messageId;
+        } catch (e) {
+          console.warn('PUSH_RECEIVED: payload.message is not JSON');
+        }
+        displayNotification(title, body, messageId);
+      }
+    );
+
+    // VoIP. Системный экран звонка рисует CallKit внутри SDK — здесь только события.
+    if (Platform.OS === 'ios') {
+      enableVoip('Pushed Demo')
+        .then((t: string | null) => {
+          console.log('enableVoip -> voipToken:', t);
+          if (t) setVoipToken(t);
+        })
+        .catch((e: any) => console.warn('enableVoip failed:', e));
+    }
+
+    const voipTokenListener = eventEmitter.addListener(
+      PushedEventTypes.VOIP_TOKEN_UPDATED,
+      (payload: any) => {
+        console.log('VOIP_TOKEN_UPDATED:', payload);
+        if (payload?.voipToken) setVoipToken(payload.voipToken);
+      }
+    );
+
+    const callIncoming = eventEmitter.addListener(
+      PushedEventTypes.CALL_INCOMING,
+      (call: any) => {
+        console.log('CALL_INCOMING:', call);
+        setCallState(`входящий: ${call?.displayName ?? '—'}`);
+      }
+    );
+
+    const callAnswered = eventEmitter.addListener(
+      PushedEventTypes.CALL_ANSWERED,
+      (call: any) => {
+        console.log('CALL_ANSWERED:', call);
+        setCallState(`принят: ${call?.displayName ?? '—'}`);
+        // Здесь заказчик поднимает SIP-сессию. В демке просто закрываем экран
+        // звонка через 5 секунд, иначе он останется висеть.
+        if (call?.callId) setTimeout(() => endCall(call.callId), 5000);
+      }
+    );
+
+    const callDeclined = eventEmitter.addListener(
+      PushedEventTypes.CALL_DECLINED,
+      (call: any) => {
+        console.log('CALL_DECLINED:', call);
+        setCallState(`сброшен: ${call?.displayName ?? '—'}`);
       }
     );
 
@@ -119,8 +182,29 @@ export default function App() {
     return () => {
       eventListener.remove();
       tokenListener.remove();
+      voipTokenListener.remove();
+      callIncoming.remove();
+      callAnswered.remove();
+      callDeclined.remove();
     };
   }, []);
+
+  // Drops the stored token and registers a new one. The old token stays owned by
+  // whichever Pushed application published into it first, so only a fresh one helps.
+  const onResetToken = async () => {
+    try {
+      setToken('');
+      const cleared = await resetToken();
+      console.log('resetToken ->', cleared);
+      const newToken = await startService('', '');
+      console.log('token after reset:', newToken);
+      // startService resolves with whatever is stored; the freshly issued token can
+      // arrive a moment later, and TOKEN_UPDATED below picks that up.
+      if (newToken) setToken(newToken);
+    } catch (e) {
+      console.warn('resetToken failed:', e);
+    }
+  };
 
   const copyToClipboard = () => {
     Clipboard.setString(token);
@@ -148,6 +232,17 @@ export default function App() {
         </Text>
       </View>
 
+      {/* VoIP */}
+      {Platform.OS === 'ios' && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>VoIP</Text>
+          <Text style={styles.tokenText} numberOfLines={2} ellipsizeMode="middle">
+            {voipToken || 'нет voip-токена'}
+          </Text>
+          {callState ? <Text style={styles.statusText}>{callState}</Text> : null}
+        </View>
+      )}
+
       {/* Client token */}
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Client token</Text>
@@ -163,6 +258,13 @@ export default function App() {
             <Text style={styles.copyButtonText}>Copy token</Text>
           </TouchableOpacity>
         )}
+
+        <TouchableOpacity style={styles.copyButton} onPress={onResetToken}>
+          <View style={styles.copyIconContainer}>
+            <Text style={styles.copyIcon}>🔄</Text>
+          </View>
+          <Text style={styles.copyButtonText}>Reset token</Text>
+        </TouchableOpacity>
       </View>
     </View>
   );

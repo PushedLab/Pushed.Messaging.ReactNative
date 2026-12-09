@@ -142,9 +142,9 @@ public class PushedExtensionHelper: NSObject {
     private static func confirmMessageDelivery(_ messageId: String) {
         log("Starting message confirmation for messageId: \(messageId)")
         
-        let clientToken = loadClientTokenFromKeychain()
+        let clientToken = loadClientToken()
         guard !clientToken.isEmpty else {
-            log("ERROR: clientToken is empty or not found in Keychain")
+            log("ERROR: clientToken not found — the app has not written it to the App Group yet")
             return
         }
         
@@ -155,7 +155,12 @@ public class PushedExtensionHelper: NSObject {
         }
         let basicAuth = "Basic \(credentialsData.base64EncodedString())"
         
-        guard let url = URL(string: "https://pub.multipushed.ru/v2/confirm?transportKind=Apns") else {
+        // The host follows the environment the app registered in, otherwise a dev build
+        // confirms against production and the message is never marked as delivered.
+        let pubHost = UserDefaults(suiteName: kPushedAppGroupIdentifier)?
+            .string(forKey: "pushedMessaging.pubHost") ?? "pub.multipushed.ru"
+
+        guard let url = URL(string: "https://\(pubHost)/v2/confirm?transportKind=Apns") else {
             log("ERROR: Invalid URL")
             return
         }
@@ -195,6 +200,21 @@ public class PushedExtensionHelper: NSObject {
 
     // removed: local sendInteractionEvent (delegated to PushedCoreClient)
     
+    /// The App Group is the only store both processes really share. The Keychain item is
+    /// written without an access group, so it stays with the app, and its value is
+    /// AES-encrypted with a key the extension does not have.
+    private static func loadClientToken() -> String {
+        if let shared = UserDefaults(suiteName: kPushedAppGroupIdentifier),
+           let token = shared.string(forKey: "pushedMessaging.clientToken"),
+           !token.isEmpty {
+            log("Loaded clientToken from App Group")
+            return token
+        }
+
+        log("No clientToken in App Group '\(kPushedAppGroupIdentifier)' — falling back to Keychain")
+        return loadClientTokenFromKeychain()
+    }
+
     private static func loadClientTokenFromKeychain() -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -213,6 +233,7 @@ public class PushedExtensionHelper: NSObject {
         }
         
         log("Loaded clientToken from Keychain")
-        return token
+        // Stored AES-encrypted by the SDK — the raw value is not a valid clientToken.
+        return PushedCoreClient.decryptIfNeeded(token)
     }
 }

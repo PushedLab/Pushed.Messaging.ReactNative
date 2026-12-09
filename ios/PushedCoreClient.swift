@@ -1,4 +1,5 @@
 import Foundation
+import CommonCrypto
 import Security
 
 @objc(PushedCoreClient)
@@ -10,6 +11,31 @@ public class PushedCoreClient: NSObject {
     // Shared Keychain identifiers (same as in PushedIosLib)
     private static let clientTokenAccount = "pushed_token"
     private static let clientTokenService = "pushed_messaging_service"
+
+    private static let kPushedAppGroupIdentifier = "group.ru.pushed.messaging"
+
+    private static var sharedDefaults: UserDefaults? {
+        return UserDefaults(suiteName: kPushedAppGroupIdentifier)
+    }
+
+    /// The App Group is the only store both processes share. The Keychain item is written
+    /// without an access group, so it stays with the app, and its value is AES-encrypted
+    /// with a key the extension does not have.
+    public static func loadClientToken() -> String {
+        if let token = sharedDefaults?.string(forKey: "pushedMessaging.clientToken"),
+           !token.isEmpty {
+            log("Loaded clientToken from App Group")
+            return token
+        }
+        log("No clientToken in App Group — falling back to Keychain")
+        return loadClientTokenFromKeychain()
+    }
+
+    /// Host of the environment the app registered in. A dev build must not confirm
+    /// against production.
+    private static var pubHost: String {
+        return sharedDefaults?.string(forKey: "pushedMessaging.pubHost") ?? "pub.multipushed.ru"
+    }
 
     /// Load client token from Keychain (shared between app and extension)
     @objc
@@ -30,7 +56,55 @@ public class PushedCoreClient: NSObject {
             return ""
         }
 
-        return token
+        return decryptIfNeeded(token)
+    }
+
+    // MARK: - Token at rest
+
+    /// The SDK stores the token AES-encrypted behind an "encrypted:" marker. Reading the
+    /// raw Keychain value and sending it as the clientToken fails authorization, which is
+    /// exactly what used to happen here. Mirrors PushedMessaging.getSecToken.
+    private static let mainKey = "Rt9n4BbW7Y97fhUkyygddZ8sr8xPNYaU"
+    private static let mainIv = "xjPamAwc7QLYQkhm"
+
+    static func decryptIfNeeded(_ stored: String) -> String {
+        guard let decrypted = aesDecrypt(stored), decrypted.hasPrefix("encrypted:") else {
+            // Written before encryption was introduced — already plain.
+            log("Keychain token is not encrypted, using as is")
+            return stored
+        }
+        return decrypted.replacingOccurrences(of: "encrypted:", with: "")
+    }
+
+    private static func aesDecrypt(_ message: String) -> String? {
+        guard let data = Data(base64Encoded: message),
+              let ivData = mainIv.data(using: .utf8),
+              let keyData = mainKey.data(using: .utf8) else { return nil }
+
+        let cryptLength = size_t(data.count + kCCBlockSizeAES128)
+        var cryptData = Data(count: cryptLength)
+        var numBytesDecrypted: size_t = 0
+
+        let cryptStatus = cryptData.withUnsafeMutableBytes { cryptBytes in
+            data.withUnsafeBytes { dataBytes in
+                ivData.withUnsafeBytes { ivBytes in
+                    keyData.withUnsafeBytes { keyBytes in
+                        CCCrypt(CCOperation(kCCDecrypt),
+                                CCAlgorithm(kCCAlgorithmAES),
+                                CCOptions(kCCOptionPKCS7Padding),
+                                keyBytes, size_t(kCCKeySizeAES128),
+                                ivBytes,
+                                dataBytes, data.count,
+                                cryptBytes, cryptLength,
+                                &numBytesDecrypted)
+                    }
+                }
+            }
+        }
+
+        guard UInt32(cryptStatus) == UInt32(kCCSuccess) else { return nil }
+        cryptData.removeSubrange(numBytesDecrypted..<cryptData.count)
+        return String(data: cryptData, encoding: .utf8)
     }
 
     /// Confirm APNs delivery (used by Notification Service Extension)
@@ -43,7 +117,7 @@ public class PushedCoreClient: NSObject {
     public static func confirmApnsDelivery(_ messageId: String, completion: @escaping (Bool) -> Void) {
         log("Confirming APNs delivery for messageId: \(messageId)")
 
-        let clientToken = loadClientTokenFromKeychain()
+        let clientToken = loadClientToken()
         guard !clientToken.isEmpty else {
             log("ERROR: clientToken is empty")
             completion(false)
@@ -58,7 +132,7 @@ public class PushedCoreClient: NSObject {
         }
         let basicAuth = "Basic \(credentialsData.base64EncodedString())"
 
-        guard let url = URL(string: "https://pub.multipushed.ru/v2/confirm?transportKind=Apns") else {
+        guard let url = URL(string: "https://\(pubHost)/v2/confirm?transportKind=Apns") else {
             log("ERROR: Invalid confirm URL")
             completion(false)
             return
@@ -104,7 +178,7 @@ public class PushedCoreClient: NSObject {
         let interactionName = interaction == 1 ? "SHOW" : "CLICK"
         log("Starting \(interactionName) interaction for messageId: \(messageId)")
 
-        let clientToken = loadClientTokenFromKeychain()
+        let clientToken = loadClientToken()
         guard !clientToken.isEmpty else {
             log("ERROR: clientToken is empty")
             return

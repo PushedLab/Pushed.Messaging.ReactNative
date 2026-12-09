@@ -13,8 +13,16 @@ export async function initNotifications() {
   });
 }
 
-export async function displayNotification(title: string, body: string) {
+/// Pass the Pushed messageId as [id]. When the same message also arrives over APNs the
+/// SDK removes the already shown copy by that identifier — without it the user sees the
+/// notification twice, once from here and once from the system.
+export async function displayNotification(
+  title: string,
+  body: string,
+  id?: string
+) {
   await notifee.displayNotification({
+    ...(id ? { id } : {}),
     title: title,
     body: body,
     android: {

@@ -36,7 +36,7 @@ rn_config = nil
 target 'PushedReactNativeExample' do
   config = use_native_modules!
   rn_config = config
-  pod 'PushedMessagingiOSLibrary', :git => 'https://github.com/PushedLab/Pushed.Messaging.iOS.Library.git'
+  pod 'PushedMessagingiOSLibrary', :git => 'https://github.com/PushedLab/Pushed.Messaging.iOS.Library.git', :tag => '1.2.4'
   pod 'glog', :podspec => '../node_modules/react-native/third-party-podspecs/glog.podspec', :modular_headers => true
 
   use_react_native!(
